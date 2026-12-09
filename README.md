@@ -43,7 +43,7 @@ One automation, re-evaluated every minute. First matching zone wins:
 
 ## Thresholds and price units
 
-All price inputs use the same unit as your price sensor (ct/kWh). If your sensor contains gross prices including grid fees and taxes (like aWATTar in Austria), "below the grid-charge threshold" means every kWh you draw is actually *paid* to you – set the threshold accordingly.
+The grid-charge threshold uses the same unit as your price sensor – `-0.05` for €/kWh (EPEX Spot default), `-5` for ct/kWh. If your sensor contains gross prices including grid fees and taxes (like aWATTar in Austria), "below the grid-charge threshold" means every kWh you draw is actually *paid* to you – set the threshold accordingly.
 
 ## Roadmap / extended version
 
