@@ -1,0 +1,504 @@
+blueprint:
+  name: Fronius GEN24 – EPEX Spot & Solar Battery Strategy
+  description: >
+    Price- and forecast-aware battery control for Fronius Symo/Primo GEN24 with
+    BYD/Fronius Reserva battery, driven by EPEX spot prices and Solcast.
+
+
+    **Zones (first match wins, re-evaluated every minute):**
+
+    1. **Strongly negative price** (below your threshold) – PV curtailed, battery
+       charged from the grid (optional, off by default).
+
+    2. **Negative price** – no export: battery absorbs PV; when full, PV is
+       throttled to house load.
+
+    3. **Battery critical** – discharging blocked (with hysteresis), house runs
+       from grid, PV may still charge.
+
+    4. **Cheap hour** (price below daily average) – battery charges first, but
+       only if the Solcast forecast says the battery would NOT fill up anyway
+       from surplus above the export cap (prevents curtailment on sunny days).
+
+    5. **PV surplus** – export first up to your export limit, battery takes the
+       rest. Charge limit uses Solcast as unthrottled reference, so the
+       inverter never deadlocks itself into curtailment.
+
+    Default – normal self-consumption (Auto).
+
+
+    **Requirements:** Fronius Modbus custom integration (storage control
+    entities), HA Modbus hub to the GEN24 (SunSpec "int + SF"), EPEX Spot
+    integration, Solcast PV Forecast integration.
+  domain: automation
+  author: Sebastian Loidolt – SL IT Solutions
+  source_url: https://github.com/Federbein0815/ha-epex-fronius-battery/blob/main/blueprints/automation/fronius_epex_battery_strategy.yaml
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    prices:
+      name: Prices (EPEX Spot)
+      icon: mdi:currency-eur
+      input:
+        price_sensor:
+          name: Current market price
+          description: EPEX spot price sensor in ct/kWh (net or gross – set the thresholds accordingly).
+          selector:
+            entity:
+              domain: sensor
+        avg_price_sensor:
+          name: Daily average price
+          description: Average price of today, same unit as the current price.
+          selector:
+            entity:
+              domain: sensor
+    inverter:
+      name: Inverter & battery
+      icon: mdi:solar-power-variant
+      input:
+        pv_power_sensor:
+          name: PV power (W)
+          selector:
+            entity:
+              domain: sensor
+              device_class: power
+        load_power_sensor:
+          name: House load (W)
+          selector:
+            entity:
+              domain: sensor
+              device_class: power
+        grid_export_sensor:
+          name: Grid feed-in power (W, positive = export)
+          selector:
+            entity:
+              domain: sensor
+              device_class: power
+        soc_sensor:
+          name: Battery state of charge (%)
+          selector:
+            entity:
+              domain: sensor
+              device_class: battery
+        storage_mode_select:
+          name: Storage control mode
+          description: Select with options auto / pv_charge_limit / block_discharging / charge_from_grid.
+          selector:
+            entity:
+              domain: select
+        pv_charge_limit_number:
+          name: PV charge limit (W)
+          selector:
+            entity:
+              domain: number
+        grid_charge_power_number:
+          name: Grid charge power (W)
+          selector:
+            entity:
+              domain: number
+        modbus_hub:
+          name: Modbus hub name
+          description: Name of the HA Modbus hub connected to the GEN24 (used for PV curtailment registers 40232/40236).
+          default: fronius_gen24
+          selector:
+            text:
+        modbus_slave:
+          name: Modbus unit id
+          default: 1
+          selector:
+            number:
+              min: 1
+              max: 247
+              mode: box
+        inverter_nominal_w:
+          name: Inverter nominal AC power
+          default: 10000
+          selector:
+            number:
+              min: 3000
+              max: 30000
+              step: 100
+              unit_of_measurement: W
+              mode: box
+        battery_capacity_wh:
+          name: Usable battery capacity
+          default: 10000
+          selector:
+            number:
+              min: 1000
+              max: 60000
+              step: 100
+              unit_of_measurement: Wh
+              mode: box
+    forecast:
+      name: Forecast (Solcast)
+      icon: mdi:weather-sunny
+      input:
+        solcast_today_sensor:
+          name: Solcast forecast today
+          description: Sensor with the detailedHourly attribute (e.g. "Forecast today").
+          selector:
+            entity:
+              domain: sensor
+              integration: solcast_solar
+        solcast_power_now_sensor:
+          name: Solcast current power estimate (W)
+          selector:
+            entity:
+              domain: sensor
+              integration: solcast_solar
+    settings:
+      name: Strategy settings
+      icon: mdi:cog
+      collapsed: true
+      input:
+        export_limit_w:
+          name: Export limit at grid connection
+          default: 4000
+          selector:
+            number:
+              min: 0
+              max: 30000
+              step: 100
+              unit_of_measurement: W
+              mode: box
+        grid_charge_enabled:
+          name: Charge from grid at strongly negative prices
+          default: false
+          selector:
+            boolean:
+        grid_charge_threshold:
+          name: Grid-charge price threshold
+          description: Below this price the battery is charged from the grid (zone 1).
+          default: -5
+          selector:
+            number:
+              min: -50
+              max: 0
+              step: 0.5
+              unit_of_measurement: ct/kWh
+              mode: box
+        grid_charge_power_w:
+          name: Grid charge power
+          default: 5000
+          selector:
+            number:
+              min: 500
+              max: 15000
+              step: 100
+              unit_of_measurement: W
+              mode: box
+        critical_soc:
+          name: Critical SoC (block discharging below)
+          default: 12
+          selector:
+            number:
+              min: 5
+              max: 50
+              unit_of_measurement: "%"
+        critical_hysteresis:
+          name: Critical SoC hysteresis
+          default: 8
+          selector:
+            number:
+              min: 1
+              max: 30
+              unit_of_measurement: "%"
+        charge_cap_pct:
+          name: Normal charge cap during export priority
+          description: Above this SoC the battery stops charging and everything is exported – unless curtailment is imminent.
+          default: 90
+          selector:
+            number:
+              min: 50
+              max: 100
+              unit_of_measurement: "%"
+        load_assumption_kw:
+          name: Assumed base load for forecasts
+          default: 0.8
+          selector:
+            number:
+              min: 0
+              max: 5
+              step: 0.1
+              unit_of_measurement: kW
+        solcast_margin_pct:
+          name: Solcast margin when not at export cap
+          description: Caps the Solcast estimate to measured PV + margin, so cloudy-day forecast errors do not steal export.
+          default: 20
+          selector:
+            number:
+              min: 0
+              max: 100
+              unit_of_measurement: "%"
+
+mode: single
+max_exceeded: silent
+
+variables:
+  price_sensor: !input price_sensor
+  pv_sensor: !input pv_power_sensor
+  load_sensor: !input load_power_sensor
+  export_sensor: !input grid_export_sensor
+  soc_sensor: !input soc_sensor
+  mode_select: !input storage_mode_select
+  solcast_today: !input solcast_today_sensor
+  solcast_now: !input solcast_power_now_sensor
+  hub: !input modbus_hub
+  slave: !input modbus_slave
+  nominal_w: !input inverter_nominal_w
+  capacity_wh: !input battery_capacity_wh
+  export_limit: !input export_limit_w
+  grid_charge_on: !input grid_charge_enabled
+  grid_threshold: !input grid_charge_threshold
+  grid_power: !input grid_charge_power_w
+  crit_soc: !input critical_soc
+  crit_hyst: !input critical_hysteresis
+  charge_cap: !input charge_cap_pct
+  load_kw: !input load_assumption_kw
+  margin: !input solcast_margin_pct
+  price: "{{ states(price_sensor) | float(0) }}"
+  pv: "{{ states(pv_sensor) | float(0) }}"
+  load: "{{ states(load_sensor) | float(0) }}"
+  soc: "{{ states(soc_sensor) | float(0) }}"
+  current_mode: "{{ states(mode_select) }}"
+  # Remaining PV surplus above load + export cap for the rest of today (kWh, Solcast pv_estimate)
+  surplus_over_cap_kwh: >-
+    {%- set entries = state_attr(solcast_today, 'detailedHourly') or [] -%}
+    {%- set threshold = load_kw + export_limit / 1000 -%}
+    {%- set ns = namespace(sum=0) -%}
+    {%- for e in entries -%}
+      {%- set s = as_datetime(e.period_start) -%}
+      {%- if s and s + timedelta(hours=1) > now() -%}
+        {%- set frac = (s + timedelta(hours=1) - ([s, now()] | max)).total_seconds() / 3600 -%}
+        {%- set surplus = (e.pv_estimate | float(0)) - threshold -%}
+        {%- if surplus > 0 -%}{%- set ns.sum = ns.sum + surplus * frac -%}{%- endif -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {{ ns.sum | round(2) }}
+  missing_to_full_kwh: "{{ ((100 - soc) / 100 * capacity_wh / 1000 / 0.92) | round(2) }}"
+
+triggers:
+  - trigger: time_pattern
+    minutes: /1
+  - trigger: state
+    entity_id: !input price_sensor
+  - trigger: homeassistant
+    event: start
+
+actions:
+  - choose:
+      - alias: "Zone 1 – strongly negative: curtail PV, charge battery from grid"
+        conditions:
+          - condition: template
+            value_template: "{{ grid_charge_on and price < grid_threshold }}"
+        sequence:
+          - alias: "Curtail production to 0% (block write, no revert timeout)"
+            action: modbus.write_register
+            data:
+              hub: "{{ hub }}"
+              slave: "{{ slave }}"
+              address: 40232
+              value: [1, 0, 0, 0, 1]
+          - if:
+              - condition: numeric_state
+                entity_id: !input soc_sensor
+                below: 95
+            then:
+              - action: select.select_option
+                target:
+                  entity_id: !input storage_mode_select
+                data:
+                  option: charge_from_grid
+              - delay:
+                  seconds: 3
+              - action: number.set_value
+                target:
+                  entity_id: !input grid_charge_power_number
+                data:
+                  value: "{{ grid_power }}"
+            else:
+              - action: select.select_option
+                target:
+                  entity_id: !input storage_mode_select
+                data:
+                  option: block_discharging
+
+      - alias: "Zone 2 – negative price: no feed-in"
+        conditions:
+          - condition: numeric_state
+            entity_id: !input price_sensor
+            below: 0
+        sequence:
+          - choose:
+              - alias: "Battery full: throttle PV to house load + 500 W"
+                conditions:
+                  - condition: numeric_state
+                    entity_id: !input soc_sensor
+                    above: 97
+                sequence:
+                  - action: modbus.write_register
+                    data:
+                      hub: "{{ hub }}"
+                      slave: "{{ slave }}"
+                      address: 40232
+                      value:
+                        - "{{ [[((load | abs + 500) / nominal_w * 10000) | round(0) | int, 200] | max, 10000] | min }}"
+                        - 0
+                        - 0
+                        - 0
+                        - 1
+                  - action: select.select_option
+                    target:
+                      entity_id: !input storage_mode_select
+                    data:
+                      option: auto
+              - alias: "Battery nearly empty: normal operation"
+                conditions:
+                  - condition: numeric_state
+                    entity_id: !input soc_sensor
+                    below: 21
+                sequence:
+                  - action: modbus.write_register
+                    data:
+                      hub: "{{ hub }}"
+                      slave: "{{ slave }}"
+                      address: 40236
+                      value: [0]
+                  - action: select.select_option
+                    target:
+                      entity_id: !input storage_mode_select
+                    data:
+                      option: auto
+            default:
+              - alias: "Battery absorbs all PV, no export"
+                action: modbus.write_register
+                data:
+                  hub: "{{ hub }}"
+                  slave: "{{ slave }}"
+                  address: 40236
+                  value: [0]
+              - if:
+                  - condition: template
+                    value_template: "{{ current_mode != 'pv_charge_limit' }}"
+                then:
+                  - action: select.select_option
+                    target:
+                      entity_id: !input storage_mode_select
+                    data:
+                      option: pv_charge_limit
+                  - delay:
+                      seconds: 1
+              - action: number.set_value
+                target:
+                  entity_id: !input pv_charge_limit_number
+                data:
+                  value: 17920
+
+      - alias: "Zone 3 – battery critical: block discharging (with hysteresis)"
+        conditions:
+          - condition: template
+            value_template: >
+              {{ soc < crit_soc
+                 or (current_mode == 'block_discharging' and soc < crit_soc + crit_hyst) }}
+        sequence:
+          - action: modbus.write_register
+            data:
+              hub: "{{ hub }}"
+              slave: "{{ slave }}"
+              address: 40236
+              value: [0]
+          - action: select.select_option
+            target:
+              entity_id: !input storage_mode_select
+            data:
+              option: block_discharging
+
+      - alias: "Zone 4 – cheap hour: battery first, unless forecast fills it anyway"
+        conditions:
+          - condition: numeric_state
+            entity_id: !input price_sensor
+            below: !input avg_price_sensor
+          - condition: template
+            value_template: "{{ pv > load and soc < 99.5 }}"
+          - condition: template
+            value_template: "{{ surplus_over_cap_kwh < missing_to_full_kwh }}"
+        sequence:
+          - action: modbus.write_register
+            data:
+              hub: "{{ hub }}"
+              slave: "{{ slave }}"
+              address: 40232
+              value: [10000]
+          - action: modbus.write_register
+            data:
+              hub: "{{ hub }}"
+              slave: "{{ slave }}"
+              address: 40236
+              value: [0]
+          - action: select.select_option
+            target:
+              entity_id: !input storage_mode_select
+            data:
+              option: auto
+
+      - alias: "Zone 5 – PV surplus: export first up to limit, battery takes the rest"
+        conditions:
+          - condition: template
+            value_template: "{{ pv > load }}"
+        sequence:
+          - action: modbus.write_register
+            data:
+              hub: "{{ hub }}"
+              slave: "{{ slave }}"
+              address: 40236
+              value: [0]
+          - if:
+              - condition: template
+                value_template: "{{ current_mode != 'pv_charge_limit' }}"
+            then:
+              - action: select.select_option
+                target:
+                  entity_id: !input storage_mode_select
+                data:
+                  option: pv_charge_limit
+              - delay:
+                  seconds: 1
+          - alias: "Charge limit = max(0, potential - load - export limit); Solcast as unthrottled reference"
+            action: number.set_value
+            target:
+              entity_id: !input pv_charge_limit_number
+            data:
+              value: >-
+                {%- set solar = states(solcast_now) | float(0) -%}
+                {%- set export = states(export_sensor) | float(0) -%}
+                {%- set at_cap = export >= export_limit - 800 -%}
+                {%- set solar_capped = solar if at_cap else ([solar, pv * (1 + margin / 100)] | min) -%}
+                {%- set pot = [pv, solar_capped] | max -%}
+                {%- set curtail_risk = at_cap or (pot - load) > export_limit -%}
+                {%- if soc >= charge_cap and not curtail_risk -%}0
+                {%- else -%}{{ [0, ((pot - load - export_limit) // 10 * 10) | int] | max }}{%- endif -%}
+
+    default:
+      - alias: "Normal self-consumption"
+        action: modbus.write_register
+        data:
+          hub: "{{ hub }}"
+          slave: "{{ slave }}"
+          address: 40232
+          value: [10000]
+      - action: modbus.write_register
+        data:
+          hub: "{{ hub }}"
+          slave: "{{ slave }}"
+          address: 40236
+          value: [0]
+      - if:
+          - condition: template
+            value_template: "{{ current_mode != 'auto' }}"
+        then:
+          - action: select.select_option
+            target:
+              entity_id: !input storage_mode_select
+            data:
+              option: auto
